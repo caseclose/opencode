@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
+import { sql } from "drizzle-orm"
 import { Effect, Layer, Stream } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -20,6 +21,29 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node])))
 
 describe("Project.list", () => {
+  it.effect("keeps projects with invalid legacy commands in the list", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      const values = ["[]", '"old"', '{"start":1}', "{"]
+      yield* db
+        .insert(ProjectTable)
+        .values(
+          values.map((value, i) => ({
+            id: Project.ID.make(`legacy-${i}`),
+            worktree: abs(`/legacy-${i}`),
+            sandboxes: [],
+            commands: sql`${value}`,
+          })),
+        )
+        .run()
+
+      const projects = yield* project.list()
+      expect(projects).toHaveLength(values.length)
+      expect(projects.every((item) => item.commands === undefined)).toBe(true)
+    }),
+  )
+
   it.effect("returns complete projects ordered by recent activity", () =>
     Effect.gen(function* () {
       const db = (yield* Database.Service).db

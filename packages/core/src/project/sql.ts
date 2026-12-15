@@ -1,6 +1,8 @@
 import type { EffectDrizzleSqlite } from "../database/drizzle.js"
+import { Project } from "@opencode/schema/project"
 import { isNotNull, isNull, ne, or } from "drizzle-orm"
-import { sqliteTable, text, integer, primaryKey } from "drizzle-orm/sqlite-core"
+import { customType, sqliteTable, text, integer, primaryKey } from "drizzle-orm/sqlite-core"
+import { Option, Schema } from "effect"
 import { absoluteArrayColumn, absoluteColumn } from "../database/path.js"
 import { Timestamps } from "../database/schema.sql.js"
 import type { AbsolutePath } from "../schema.js"
@@ -8,6 +10,20 @@ import { ProjectSchema } from "./schema.js"
 
 type DatabaseClient = EffectDrizzleSqlite.EffectSQLiteDatabase
 type Transaction = Parameters<Parameters<DatabaseClient["transaction"]>[0]>[0]
+
+// V1 imports can contain arrays or non-string startup commands. Treat these like missing commands.
+const decodeCommands = Schema.decodeUnknownOption(Schema.fromJsonString(Project.Commands))
+const commandsColumn = customType<{ data: Project.Commands | null; driverData: string }>({
+  dataType() {
+    return "text"
+  },
+  toDriver(input) {
+    return JSON.stringify(input)
+  },
+  fromDriver(input) {
+    return Option.getOrNull(decodeCommands(input))
+  },
+})
 
 export const ProjectTable = sqliteTable("project", {
   id: text().$type<ProjectSchema.ID>().primaryKey(),
@@ -25,7 +41,7 @@ export const ProjectTable = sqliteTable("project", {
     .$defaultFn(() => Date.now()),
   time_archived: integer(),
   sandboxes: absoluteArrayColumn().notNull(),
-  commands: text({ mode: "json" }).$type<{ start?: string }>(),
+  commands: commandsColumn(),
 })
 
 /** @deprecated Use WorktreeTable from worktree/sql instead. */
