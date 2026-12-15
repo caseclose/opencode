@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { Glob } from "bun"
+import manifest from "../../../package.json" with { type: "json" }
 import { desktopInstall, docsInstalls, installs, sdkInstalls } from "../src/lib/install-commands"
 
 // The site shows OpenCode 2. These names install OpenCode 1 (see src/lib/install-commands.ts):
@@ -43,6 +44,22 @@ async function files() {
 }
 
 describe("install commands", () => {
+  test("the client and SDK guides install the same Effect versions as the packages", async () => {
+    const catalog = manifest.workspaces.catalog
+    const pages = new Glob("src/docs/content/**/build/{client,sdk}/effect.mdx")
+    const guides = await Array.fromAsync(pages.scan({ cwd: app }))
+    expect(guides.length).toBeGreaterThanOrEqual(2)
+    for (const file of guides) {
+      const commands = (await Bun.file(path.join(app, file)).text())
+        .split("\n")
+        .filter((line) => line.startsWith("bun add "))
+      const name = path.basename(path.dirname(file))
+      expect(commands, file).toContain(`bun add @opencode/${name} effect@${catalog.effect}`)
+      if (name === "client")
+        expect(commands, file).toContain(`bun add @effect/platform-node@${catalog["@effect/platform-node"]}`)
+    }
+  })
+
   test("every command installs OpenCode 2", () => {
     const commands = [
       ...installs.map((item) => item.command),

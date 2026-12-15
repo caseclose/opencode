@@ -6,7 +6,7 @@ description: "用 @opencode/client/effect 在 Effect 中调用 OpenCode HTTP API
 `@opencode/client/effect` 是 OpenCode HTTP API 的 Effect 原生客户端。它返回带类型的 Effect 和 Stream，并将响应解码为 OpenCode 的 schema 值。
 
 ```sh
-bun add @opencode/client effect@4.0.1
+bun add @opencode/client effect@4.1.0
 ```
 
 ## 创建客户端
@@ -98,7 +98,7 @@ RPC 事件是带类型的 Stream，而不是回调式的 `on` 监听器。它们
 仅支持 Node 的 `@opencode/client/effect/service` 入口以 Effect 的形式发现、启动、认证和停止本地后台服务。
 
 ```sh
-bun add @effect/platform-node@4.0.1
+bun add @effect/platform-node@4.1.0
 ```
 
 为 `Service.ensure()` 返回的服务创建一个带认证的客户端。
