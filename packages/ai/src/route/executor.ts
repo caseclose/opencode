@@ -47,7 +47,7 @@ const retryAfterMs = (headers: Record<string, string>) => {
   const rawMillis = headers["retry-after-ms"]?.trim()
   if (rawMillis) {
     const millis = Number(rawMillis)
-    if (Number.isFinite(millis)) return clampRetryAfterMs(millis)
+    if (Number.isFinite(millis) && millis >= 0) return clampRetryAfterMs(millis)
   }
 
   const value = headers["retry-after"]?.trim()

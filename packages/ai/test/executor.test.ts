@@ -103,6 +103,21 @@ describe("RequestExecutor", () => {
     }),
   )
 
+  it.effect("prefers retry-after-ms over retry-after only for non-negative delays", () =>
+    Effect.sync(() => {
+      const delay = (value: string) =>
+        RequestExecutor.httpFailure({
+          message: "Rate limited",
+          status: 429,
+          responseHeaders: { "retry-after-ms": value, "retry-after": "60" },
+        }).retryAfterMs
+
+      expect(delay("-1")).toBe(60_000)
+      expect(delay("0")).toBe(0)
+      expect(delay("1.5")).toBe(2)
+    }),
+  )
+
   it.effect("classifies AWS modeled errors from every restJson1 identity location", () =>
     Effect.sync(() => {
       const cases = [

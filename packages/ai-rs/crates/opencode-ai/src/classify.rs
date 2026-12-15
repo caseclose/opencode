@@ -441,8 +441,9 @@ fn parse_retry_after_ms_at(headers: &BTreeMap<String, String>, now_epoch_ms: u64
     if let Some(raw) = headers.get("retry-after-ms")
         && let Ok(ms) = raw.trim().parse::<f64>()
         && ms.is_finite()
+        && ms >= 0.0
     {
-        return Some(ms.max(0.0).ceil() as u64);
+        return Some(ms.ceil() as u64);
     }
     if let Some(raw) = headers.get("retry-after") {
         let trimmed = raw.trim();
@@ -909,6 +910,20 @@ mod tests {
             size_err.reason(),
             AiErrorReason::InvalidRequest { .. }
         ));
+    }
+
+    #[test]
+    fn prefers_non_negative_retry_after_ms_over_retry_after() {
+        let delay = |value: &str| {
+            parse_retry_after_ms(&BTreeMap::from([
+                ("retry-after-ms".into(), value.into()),
+                ("retry-after".into(), "60".into()),
+            ]))
+        };
+
+        assert_eq!(delay("-1"), Some(60_000));
+        assert_eq!(delay("0"), Some(0));
+        assert_eq!(delay("1.5"), Some(2));
     }
 
     #[test]
