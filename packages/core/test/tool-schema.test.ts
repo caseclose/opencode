@@ -271,6 +271,23 @@ test("portable schemas validate and describe typed tools", async () => {
   expect(result.output).toBe("42")
 })
 
+test("tool definitions keep descriptions from a plugin's own Zod registry", () => {
+  // Older Zod plugins expose descriptions on the field but have no Standard JSON Schema converter.
+  const rule = z.string().min(1).max(120).optional()
+  Object.defineProperty(rule, "description", { value: "Short rule name" })
+  const input = new z.core.$ZodObject({ type: "object", shape: { rule } })
+  const tool: Info = {
+    name: "rules",
+    description: "List rules",
+    input,
+    execute: () => Effect.succeed({ content: "unused" }),
+  }
+
+  expect(definition(tool).inputSchema).toMatchObject({
+    properties: { rule: { description: "Short rule name", type: "string", minLength: 1, maxLength: 120 } },
+  })
+})
+
 test("Zod schemas validate, transform, and describe typed tools", async () => {
   const tool: Info = {
     name: "zod",

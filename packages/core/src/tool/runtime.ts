@@ -283,7 +283,16 @@ const outputJsonSchema = (schema: Tool.ValueSchema<any>): JsonSchema.JsonSchema 
 
 const standardJsonSchema = (schema: StandardSchemaV1<any, any>, io: "input" | "output"): JsonSchema.JsonSchema => {
   if (isStandardJSONSchema(schema)) return schema["~standard"].jsonSchema[io]({ target: "draft-2020-12" })
-  if (schema instanceof $ZodType) return toJSONSchema(schema, { target: "draft-2020-12", io })
+  if (schema instanceof $ZodType)
+    return toJSONSchema(schema, {
+      target: "draft-2020-12",
+      io,
+      override({ zodSchema, jsonSchema }) {
+        // Older Zod copies keep descriptions in a registry only the plugin's schema can read.
+        const description = "description" in zodSchema ? zodSchema.description : undefined
+        if (typeof description === "string") jsonSchema.description = description
+      },
+    })
   throw new Error(`Schema vendor "${schema["~standard"].vendor}" does not support JSON Schema conversion`)
 }
 
