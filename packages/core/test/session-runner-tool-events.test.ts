@@ -751,3 +751,31 @@ test("content-filter failure explains the refusal when the provider gives a reas
     },
   })
 })
+
+test("keeps malformed tool input excerpt on a code-point boundary", async () => {
+  const { published, publisher } = capture()
+  const prefix = "x".repeat(2047)
+  const raw = `${prefix}😀tail`
+  await Effect.runPromise(publisher.publish(StreamEvent.toolInputStart({ id: "call-surrogate", name: "echo" })))
+  await Effect.runPromise(
+    publisher.publish(StreamEvent.toolInputDelta({ id: "call-surrogate", name: "echo", text: raw })),
+  )
+  await Effect.runPromise(publisher.publish(StreamEvent.toolInputEnd({ id: "call-surrogate", name: "echo" })))
+  await Effect.runPromise(
+    publisher.publish(StreamEvent.toolInputError({ id: "call-surrogate", name: "echo", raw })),
+  )
+  await Effect.runPromise(publisher.publish(StreamEvent.finish({ reason: "tool-calls" })))
+  await Effect.runPromise(publisher.flush())
+
+  expect(published).toContainEqual(
+    expect.objectContaining({
+      type: Bus.versionedType(SessionEvent.Tool.Failed.type, SessionEvent.Tool.Failed.durable.version),
+      data: expect.objectContaining({
+        error: expect.objectContaining({
+          message: expect.stringContaining(`Input excerpt (first 2047 of ${raw.length} characters):\n${prefix}\n[truncated]`),
+        }),
+      }),
+    }),
+  )
+  expect(JSON.stringify(published).isWellFormed()).toBe(true)
+})

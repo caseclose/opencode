@@ -1,5 +1,6 @@
 import { type StreamEvent, type NativeMetadata, type ToolResultValue } from "@opencode/ai/effect"
 import { isRecord } from "@opencode/util/record"
+import { TextBoundary } from "@opencode/util/text-boundary"
 import type { Agent } from "@opencode/schema/agent"
 import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
@@ -655,7 +656,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
 }
 
 function inputExcerpt(value: string): InputExcerpt {
-  return { text: value.slice(0, INPUT_EXCERPT_LIMIT), length: value.length }
+  return { text: TextBoundary.head(value, INPUT_EXCERPT_LIMIT), length: value.length }
 }
 
 function inputFailure(input: InputExcerpt | undefined, reason: InputFailureReason) {

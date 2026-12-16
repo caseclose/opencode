@@ -110,6 +110,36 @@ test("drains server stderr into the layer's debug logger", async () => {
   ])
 })
 
+test("keeps stderr tail on a code-point boundary when an unexpected exit truncates a surrogate pair", async () => {
+  const errors: string[] = []
+  const environment = spawnerLayer({
+    stdout: Stream.empty,
+    stderr: Stream.fromIterable([encoder.encode(`😀${"x".repeat(999)}`)]),
+    exitCode: Effect.succeed(ExitCode(1)),
+  })
+
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const transport = yield* McpStdio.make({
+          server: "stderr-surrogate",
+          command: "unused",
+          args: [],
+          cwd: import.meta.dir,
+          environment: {},
+        })
+        const closed = new Promise<void>((resolve) => (transport.onclose = resolve))
+        transport.onerror = (error) => errors.push(error.message)
+        yield* Effect.promise(() => transport.start())
+        yield* Effect.promise(() => closed)
+      }).pipe(Effect.provide(environment)),
+    ),
+  )
+
+  expect(errors).toEqual([`MCP server process exited with code 1: ${"x".repeat(999)}`])
+  expect(errors[0]?.isWellFormed()).toBe(true)
+})
+
 // Closing waits out a grace period for the process to exit, then escalates; both run on the caller's clock.
 const closing = (close: Promise<void>) =>
   Effect.gen(function* () {

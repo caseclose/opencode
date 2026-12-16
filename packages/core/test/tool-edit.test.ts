@@ -496,6 +496,40 @@ describe("EditTool", () => {
     }),
   )
 
+  it.live("keeps closest-line hint truncation on a code-point boundary", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const line = `${"a".repeat(183)}😀tail`
+      const missed = "Could not find oldString in surrogate.ts. It must match exactly, including whitespace and indentation."
+      return Effect.promise(() =>
+        fs.writeFile(path.join(tmp.path, "surrogate.ts"), `export function run() {\n  const text = "${line}"\n}\n`),
+      ).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            Effect.gen(function* () {
+              const result = yield* executeTool(
+                registry,
+                call({
+                  path: "surrogate.ts",
+                  oldString: `export function run() {\n\tconst text = "${line}"\n\treturn 1\n}`,
+                  newString: "x",
+                }),
+              )
+              expect(result).toEqual({
+                status: "error",
+                error: {
+                  type: "tool.execution",
+                  message: `${missed}\n\nThe closest lines in the file:\n1: export function run() {\n2:   const text = "${"a".repeat(183)}…`,
+                },
+              })
+              if (result.status === "error" && result.error) expect(result.error.message.isWellFormed()).toBe(true)
+            }),
+          ),
+        ),
+      )
+    }),
+  )
+
   it.live("returns specific missing file and directory errors", () =>
     withTempDir((tmp) => {
       const edit = makeEditFixture()
