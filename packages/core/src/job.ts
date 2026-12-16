@@ -252,6 +252,7 @@ export interface Interface {
     id: string,
   ) => Effect.Effect<{ readonly generation: number; readonly running: boolean } | undefined>
   readonly prepareSubagentReport: (id: string, boundGeneration?: number) => Effect.Effect<SubagentReportState>
+  readonly unprepareSubagentReport: (id: string, notificationID: SessionMessage.ID) => Effect.Effect<void>
   readonly recordSubagentReport: (report: SubagentOutboxReport) => Effect.Effect<void>
   readonly deleteBackgroundRow: (notificationID: SessionMessage.ID) => Effect.Effect<void>
 }
@@ -1081,6 +1082,22 @@ export const make = Effect.gen(function* () {
     },
   )
 
+  const unprepareSubagentReport: Interface["unprepareSubagentReport"] = Effect.fn("Job.unprepareSubagentReport")(
+    (id, notificationID) =>
+      SynchronizedRef.update(state.jobs, (jobs) => {
+        const job = jobs.get(id)
+        if (
+          !job ||
+          job.info.notificationID !== notificationID ||
+          job.info.status !== "running" ||
+          !job.reported ||
+          !job.settling
+        )
+          return jobs
+        return new Map(jobs).set(id, { ...job, reported: false, settling: false })
+      }),
+  )
+
   // Called from inside Bus.publish's BEGIN IMMEDIATE commit callback: pure SQL only, never state.jobs.
   const recordSubagentReport: Interface["recordSubagentReport"] = Effect.fn("Job.recordSubagentReport")(
     function* (report) {
@@ -1133,6 +1150,7 @@ export const make = Effect.gen(function* () {
     isCancelled,
     currentGeneration,
     prepareSubagentReport,
+    unprepareSubagentReport,
     recordSubagentReport,
     deleteBackgroundRow,
   })

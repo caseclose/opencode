@@ -615,6 +615,123 @@ describe("subagent_join held subagent restart recovery", () => {
       expect(yield* jobRows(database, grandchild)).toEqual([])
     }),
   )
+
+  it.effect("reconciles already-idle subagent rows with failed or interrupted outcomes instead of holding them", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const parent = sessionID("ses_idle_err_parent")
+      const failedChild = sessionID("ses_idle_err_failed")
+      const interruptedChild = sessionID("ses_idle_err_interrupted")
+      const failedNotification = SessionMessage.ID.make("msg_idle_err_failed")
+      const interruptedNotification = SessionMessage.ID.make("msg_idle_err_interrupted")
+
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [failedChild, interruptedChild], { parent_id: parent, agent: "explore" })
+      yield* database.db
+        .update(SessionTable)
+        .set({ time_idle: 100, idle_outcome: "failed" })
+        .where(eq(SessionTable.id, failedChild))
+        .run()
+        .pipe(Effect.orDie)
+      yield* database.db
+        .update(SessionTable)
+        .set({ time_idle: 100, idle_outcome: "interrupted" })
+        .where(eq(SessionTable.id, interruptedChild))
+        .run()
+        .pipe(Effect.orDie)
+      yield* seedIdle(database, failedChild, 1, "failed")
+      yield* seedIdle(database, interruptedChild, 1, "interrupted")
+      yield* seedSubagentRow(database, {
+        parent,
+        child: failedChild,
+        notificationID: failedNotification,
+        status: "running",
+        description: "Failed child",
+        timeCreated: 100,
+      })
+      yield* seedSubagentRow(database, {
+        parent,
+        child: interruptedChild,
+        notificationID: interruptedNotification,
+        status: "running",
+        description: "Interrupted child",
+        timeCreated: 200,
+      })
+
+      const drains: SessionID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(scope, () => Effect.void, drains)
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* execution.awaitIdle(parent)
+
+      expect(drains).not.toContain(failedChild)
+      expect(drains).not.toContain(interruptedChild)
+      expect(yield* jobRows(database, failedChild)).toEqual([])
+      expect(yield* jobRows(database, interruptedChild)).toEqual([])
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      const parentMessages = (yield* store.messages({ sessionID: parent, order: "asc" })).filter(
+        (message) => message.type === "synthetic",
+      )
+      expect(parentMessages).toHaveLength(2)
+      const failedNotice = parentMessages.find((item) => item.id === failedNotification)
+      const interruptedNotice = parentMessages.find((item) => item.id === interruptedNotification)
+      expect(messageText(failedNotice)).toContain('state="error"')
+      expect(messageText(interruptedNotice)).toContain('state="cancelled"')
+    }),
+  )
+
+  it.effect("reconciles already-idle subagent rows from their transcript when subagent_join is disabled", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const parent = sessionID("ses_idle_nojoin_parent")
+      const child = sessionID("ses_idle_nojoin_child")
+      const notification = SessionMessage.ID.make("msg_idle_nojoin")
+
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore" })
+      yield* database.db
+        .update(SessionTable)
+        .set({ time_idle: 100, idle_outcome: "succeeded" })
+        .where(eq(SessionTable.id, child))
+        .run()
+        .pipe(Effect.orDie)
+      yield* seedAssistant(database, child, 1, "Completed before crash")
+      yield* seedIdle(database, child, 2, "succeeded")
+      yield* seedSubagentRow(database, {
+        parent,
+        child,
+        notificationID: notification,
+        status: "running",
+        description: "No-join child",
+        timeCreated: 100,
+        afterSeq: 0,
+      })
+
+      const drains: SessionID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(scope, () => Effect.void, drains, "")
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* execution.awaitIdle(parent)
+
+      expect(drains).not.toContain(child)
+      expect(yield* jobRows(database, child)).toEqual([])
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      const parentMessages = (yield* store.messages({ sessionID: parent, order: "asc" })).filter(
+        (message) => message.type === "synthetic",
+      )
+      expect(parentMessages).toHaveLength(1)
+      expect(parentMessages[0]?.id).toBe(notification)
+      expect(messageText(parentMessages[0])).toContain("Completed before crash")
+    }),
+  )
 })
 
 function seedSessions(

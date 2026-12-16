@@ -240,12 +240,14 @@ export const layer = Layer.effect(
                 )
                 .pipe(Effect.orDie)
             })
-            yield* settlement.mode === "background"
-              ? publish.pipe(
-                  Effect.catchDefect(() => publish.pipe(Effect.delay("100 millis"))),
-                  Effect.catchDefect(fallback),
-                )
-              : publish
+            yield* (
+              settlement.mode === "background"
+                ? publish.pipe(
+                    Effect.catchDefect(() => publish.pipe(Effect.delay("100 millis"))),
+                    Effect.catchDefect(fallback),
+                  )
+                : publish
+            ).pipe(Effect.onError(() => settlement.abort))
             // Post-commit delivery is best effort: a retained outbox marker is recovered on the
             // next restart, and a delivery defect must not fail the settled hook.
             yield* settlement.deliver.pipe(

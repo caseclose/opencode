@@ -1325,6 +1325,62 @@ describe("SubagentReport outbox", () => {
     )
   }
 
+  it.live(
+    "re-prepares the same subagent notification after a terminal publish error instead of orphaning a running job row",
+    () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const jobs = yield* Job.Service
+        const parent = sessionID("ses_unprepare_e2e_parent")
+        const child = sessionID("ses_unprepare_e2e_child")
+        yield* seedSessions(database, [parent])
+        yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Retryable audit" })
+
+        yield* database.db
+          .run(sql`CREATE TRIGGER fail_settlement_both AFTER UPDATE ON job BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+          .pipe(Effect.orDie)
+
+        const context = yield* buildExecution(
+          yield* Scope.Scope,
+          replies(database, child, "Attempt 1 result", "Attempt 2 result"),
+        )
+        const execution = Context.get(context, SessionExecution.Service)
+        const job = yield* jobs.start({
+          id: child,
+          type: "subagent",
+          recovery: {
+            kind: "subagent",
+            parentSessionID: parent,
+            childSessionID: child,
+            agent: "explore",
+            description: "Retryable audit",
+          },
+          background: true,
+          run: Effect.never,
+        })
+
+        // Both publishTerminal and fallback fail on the first attempt.
+        const firstExit = yield* execution.resume(child).pipe(Effect.exit)
+        expect(Exit.isFailure(firstExit)).toBe(true)
+
+        // The original notification must still be running, not stuck reported=true.
+        expect(yield* jobs.backgroundJobs).toMatchObject([{ id: child, status: "running" }])
+
+        yield* database.db.run(sql`DROP TRIGGER fail_settlement_both`).pipe(Effect.orDie)
+
+        // A recovery turn on the same child reuses the original notificationID and settles cleanly.
+        yield* execution.resume(child)
+        yield* execution.awaitIdle(parent)
+
+        expect(yield* jobs.pendingBackground).toEqual([])
+        expect(yield* jobs.backgroundJobs).toEqual([])
+        expect(yield* database.db.select().from(JobTable).where(eq(JobTable.id, child)).all()).toEqual([])
+        const reports = yield* SessionInbox.list(database.db, parent)
+        expect(reports).toMatchObject([{ id: job.notificationID, type: "synthetic" }])
+        expect(text(reports[0])).toContain("Attempt 2 result")
+      }),
+  )
+
   it.effect("rolls back the idle projection and claim release when the report insert fails", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

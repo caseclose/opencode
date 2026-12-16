@@ -1,6 +1,6 @@
 export * as SessionRestart from "./restart.js"
 
-import { Cause, Context, Effect, Exit, Layer, Option, Schema } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Option, Result, Schema } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -1035,11 +1035,51 @@ export const layer = (options?: Options) =>
         }
 
         if (yield* execution.isActive(recovery.childSessionID)) return "none" as const
+        // An unclaimed running subagent row whose turn already settled as failed or interrupted
+        // is never held; deliver its terminal outcome instead of resuming or rehydrating as held.
+        if (!suspendedClaims.has(recovery.childSessionID) && child.time.idle !== undefined) {
+          if (child.outcome === "failed") {
+            yield* deliverSubagentSafe(
+              notices,
+              background.notificationID,
+              recovery,
+              { status: "error", error: "Subagent failed" },
+              child,
+            )
+            return "none" as const
+          }
+          if (child.outcome === "interrupted") {
+            yield* deliverSubagentSafe(
+              notices,
+              background.notificationID,
+              recovery,
+              { status: "cancelled", error: "Subagent cancelled" },
+              child,
+            )
+            return "none" as const
+          }
+        }
         // An unclaimed running subagent row is a held child whose turn already settled and released
         // its execution claim. Keep it out of suspended/resume and rehydrate it as held below, but
         // only while subagent_join is enabled for the child so flag-off restarts keep old recovery.
         if (!suspendedClaims.has(recovery.childSessionID) && (yield* subagentJoinFor(child)))
           return "held" as const
+        if (!suspendedClaims.has(recovery.childSessionID) && child.time.idle !== undefined) {
+          const assistant = yield* store
+            .lastAssistantAfter({ sessionID: child.id, afterSeq: recovery.afterSeq })
+            .pipe(Effect.result)
+          const result = Result.isFailure(assistant)
+            ? ({ status: "error", error: assistant.failure.message } as const)
+            : ({
+                status: "completed",
+                output:
+                  assistant.success !== undefined
+                    ? SubagentCompletion.text(assistant.success)
+                    : SubagentCompletion.NO_TEXT,
+              } as const)
+          yield* deliverSubagentSafe(notices, background.notificationID, recovery, result, child)
+          return "none" as const
+        }
         // prepareResume publishes Execution.Failed directly on the bus outside the
         // coordinator, so the settle hook never reports an exhausted child.
         if (!(yield* prepareResume(recovery.childSessionID))) {

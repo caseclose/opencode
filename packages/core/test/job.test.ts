@@ -1275,4 +1275,45 @@ describe("Job shell persistent marker", () => {
         yield* jobs.wait({ id: job.id })
       }),
   )
+
+  it.live("unprepareSubagentReport reverts a prepared settlement and ignores mismatched notification IDs", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const parent = SessionSchema.ID.make("ses_unprepare_parent")
+      const child = SessionSchema.ID.make("ses_unprepare_child")
+      const job = yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "explore",
+          description: "Audit",
+        },
+        background: true,
+        run: Effect.never,
+      })
+      if (!job.notificationID) return yield* Effect.die(new Error("background marker missing"))
+
+      const first = yield* jobs.prepareSubagentReport(child)
+      expect(first).toMatchObject({ mode: "background", notificationID: job.notificationID })
+
+      // Subsequent prepare while settling returns none.
+      expect(yield* jobs.prepareSubagentReport(child)).toEqual({ mode: "none" })
+
+      // Mismatched notificationID is a no-op.
+      yield* jobs.unprepareSubagentReport(child, SessionMessage.ID.make("msg_wrong_notification"))
+      expect(yield* jobs.prepareSubagentReport(child)).toEqual({ mode: "none" })
+
+      // Matching notificationID restores eligibility and reuses the original notificationID.
+      yield* jobs.unprepareSubagentReport(child, job.notificationID)
+      const retried = yield* jobs.prepareSubagentReport(child)
+      expect(retried).toMatchObject({ mode: "background", notificationID: job.notificationID })
+
+      yield* jobs.completeBackground(job.notificationID)
+      expect(yield* jobs.pendingBackground).toEqual([])
+      expect(yield* jobs.backgroundJobs).toEqual([])
+    }),
+  )
 })
