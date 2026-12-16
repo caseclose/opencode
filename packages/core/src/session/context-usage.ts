@@ -405,6 +405,18 @@ function projectMessages(
           const hit = pick((f) => f.mime === "text/plain" || f.mime === "application/x-directory", true)
           const chars = p.text.length + (hit && "uri" in hit.file ? (hit.file.bytes ?? 0) : 0)
           put("files", hit?.file.name || "attachment", chars, estimateTokens(chars), msgRef(m.id, fileRefOpts(hit)))
+        } else if (p.type === "text" && p.text.startsWith("File ")) {
+          const hit = pick(
+            (f) => !isMediaMime(f.mime) && f.mime !== "text/plain" && f.mime !== "application/x-directory",
+            true,
+          )
+          put(
+            "files",
+            hit?.file.name || snip(p.text) || "attachment",
+            p.text.length,
+            estimateTokens(p.text.length),
+            msgRef(m.id, fileRefOpts(hit)),
+          )
         } else if (p.type === "text") {
           const hit = pick((f) => isMediaMime(f.mime), false)
           put(

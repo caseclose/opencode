@@ -126,6 +126,27 @@ const storedFile = (file: FileAttachment, savedPath: string, viewable: boolean) 
   )
 }
 
+const unsupportedFile = (file: FileAttachment, location?: string) => {
+  const label = [
+    "File",
+    file.name ? `"${file.name}"` : undefined,
+    file.mention?.text ? `(${file.mention.text})` : undefined,
+  ]
+    .filter((part): part is string => part !== undefined)
+    .join(" ")
+  const target = location ?? (file.source.type === "uri" ? file.source.uri : undefined)
+  return TextPart.make(
+    [
+      target !== undefined
+        ? `${label} at "${target}" (${file.mime}) cannot be viewed directly as model media.${location !== undefined ? " Inspect or convert it with your file tools if needed." : ""}`
+        : `${label} (${file.mime}) was attached, but ${file.mime} cannot be viewed directly as model media.`,
+      file.description === undefined ? undefined : `Description: ${file.description}`,
+    ]
+      .filter((line): line is string => line !== undefined)
+      .join(" "),
+  )
+}
+
 const attachmentContent = (
   file: FileAttachment,
   labelAllInline = false,
@@ -134,16 +155,16 @@ const attachmentContent = (
   if (file.mime === "text/plain") return [textAttachment(file)]
   if (file.mime === "application/x-directory") return [directoryAttachment(file)]
   const saved = paths?.get(file)
+  const location = attachmentLocation(file)
   if (isMediaAttachment(file)) {
-    const location = attachmentLocation(file)
     if (location !== undefined) return [TextPart.make(`Attached file: ${location}`), media(file)]
     if (saved !== undefined) return [storedFile(file, saved, true), media(file)]
     const label = mediaLabel(file, labelAllInline)
     return [...(label === undefined ? [] : [TextPart.make(label)]), media(file)]
   }
-  // A type the model can't take as media is still a file its tools can open.
+  // A type the model can't take as media is still a file its tools or reply can account for.
   if (saved !== undefined) return [storedFile(file, saved, false)]
-  return []
+  return [unsupportedFile(file, location)]
 }
 
 export const userContent = (message: Prompt, paths?: AttachmentPaths) => [

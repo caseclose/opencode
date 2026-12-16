@@ -459,6 +459,70 @@ Earlier work
     ])
   })
 
+  test("preserves text notices for unsupported attachments without dropping them", () => {
+    const location = path.resolve("/tmp/photo.avif")
+    const messages = toLLMMessages(
+      [
+        SessionMessage.User.make({
+          id: id("unsupported-attachments"),
+          type: "user",
+          text: "Inspect these",
+          files: [
+            FileAttachment.make({
+              data: Base64.make("AAAA"),
+              mime: "image/avif",
+              source: { type: "uri", uri: pathToFileURL(location).href },
+              name: "photo.avif",
+              mention: { text: "@photo.avif", start: 0, end: 11 },
+            }),
+            FileAttachment.make({
+              data: Base64.make("AAAA"),
+              mime: "image/tiff",
+              source: { type: "inline" },
+              name: "scan.tiff",
+              description: "High-res scan",
+            }),
+            FileAttachment.make({
+              data: Base64.make("AAAA"),
+              mime: "application/zip",
+              source: { type: "uri", uri: "https://example.com/archive.zip" },
+              name: "archive.zip",
+            }),
+            FileAttachment.make({
+              data: Base64.make("AAAA"),
+              mime: "image/avif",
+              source: { type: "inline" },
+            }),
+          ],
+          time: { created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages).toEqual([
+      Message.make({
+        id: id("unsupported-attachments"),
+        role: "user",
+        content: [
+          TextPart.make("Inspect these"),
+          TextPart.make(
+            `File "photo.avif" (@photo.avif) at "${location}" (image/avif) cannot be viewed directly as model media. Inspect or convert it with your file tools if needed.`,
+          ),
+          TextPart.make(
+            'File "scan.tiff" (image/tiff) was attached, but image/tiff cannot be viewed directly as model media. Description: High-res scan',
+          ),
+          TextPart.make(
+            'File "archive.zip" at "https://example.com/archive.zip" (application/zip) cannot be viewed directly as model media.',
+          ),
+          TextPart.make(
+            "File (image/avif) was attached, but image/avif cannot be viewed directly as model media.",
+          ),
+        ],
+      }),
+    ])
+  })
+
   test("does not inject skill content for reference-only attachments", () => {
     const messages = toLLMMessages(
       [
