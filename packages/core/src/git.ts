@@ -459,19 +459,77 @@ const layer = Layer.effect(
         return repository
       }
       const temporaryDirectory = AbsolutePath.make(`${input.gitDirectory}.init-${uniqueSuffix()}`)
+      const staleDirectory = AbsolutePath.make(`${input.gitDirectory}.stale-${uniqueSuffix()}`)
       yield* Effect.gen(function* () {
         yield* initRepository({ ...input, directory: temporaryDirectory })
-        const renamed = yield* fs.rename(temporaryDirectory, input.gitDirectory).pipe(Effect.exit)
-        if (Exit.isSuccess(renamed) || (yield* fs.existsSafe(path.join(input.gitDirectory, "HEAD")))) return
+        const moved = yield* moveIntoPlace(temporaryDirectory, input.gitDirectory, staleDirectory)
+        if (Exit.isSuccess(moved) || (yield* fs.existsSafe(path.join(input.gitDirectory, "HEAD")))) return
         return yield* new OperationError({
           operation: "create",
           directory: input.gitDirectory,
           message: "Failed to move Git storage into place",
-          cause: Cause.squash(renamed.cause),
+          cause: Cause.squash(moved.cause),
         })
-      }).pipe(Effect.ensuring(fs.remove(temporaryDirectory, { recursive: true, force: true }).pipe(Effect.ignore)))
+      }).pipe(
+        Effect.ensuring(
+          Effect.all([
+            fs.remove(temporaryDirectory, { recursive: true, force: true }).pipe(Effect.ignore),
+            fs.remove(staleDirectory, { recursive: true, force: true }).pipe(Effect.ignore),
+          ]),
+        ),
+      )
       return repository
     })
+
+    const acquireCreateLock = (lockFile: string, headFile: string, attempt = 0): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        if (yield* fs.existsSafe(headFile)) return false
+        const stale = yield* fs.stat(lockFile).pipe(
+          Effect.map((info) => (Option.getOrUndefined(info.mtime)?.getTime() ?? 0) < Date.now() - 60 * 1000),
+          Effect.orElseSucceed(() => false),
+        )
+        if (stale) yield* fs.remove(lockFile, { force: true }).pipe(Effect.ignore)
+        const acquired = yield* fs.writeFileString(lockFile, String(process.pid), { flag: "wx" }).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        )
+        if (acquired) return true
+        if (attempt >= 200) return false
+        yield* Effect.sleep("25 millis")
+        return yield* acquireCreateLock(lockFile, headFile, attempt + 1)
+      })
+
+    const moveIntoPlace = (
+      temporaryDirectory: AbsolutePath,
+      gitDirectory: AbsolutePath,
+      staleDirectory: AbsolutePath,
+    ) =>
+      Effect.gen(function* () {
+        const headFile = path.join(gitDirectory, "HEAD")
+        const initial = yield* fs.rename(temporaryDirectory, gitDirectory).pipe(Effect.exit)
+        if (Exit.isSuccess(initial) || (yield* fs.existsSafe(headFile))) return initial
+        const lockFile = `${gitDirectory}.init-lock`
+        return yield* locks.withLock(gitDirectory)(
+          Effect.gen(function* () {
+            if (yield* fs.existsSafe(headFile)) return Exit.void
+            const acquired = yield* acquireCreateLock(lockFile, headFile)
+            if (yield* fs.existsSafe(headFile)) {
+              if (acquired) yield* fs.remove(lockFile, { force: true }).pipe(Effect.ignore)
+              return Exit.void
+            }
+            if (!acquired) return initial
+            return yield* Effect.gen(function* () {
+              if (yield* fs.existsSafe(headFile)) return Exit.void
+              if (yield* fs.existsSafe(gitDirectory)) {
+                const movedStale = yield* fs.rename(gitDirectory, staleDirectory).pipe(Effect.exit)
+                if (Exit.isFailure(movedStale))
+                  yield* fs.remove(gitDirectory, { recursive: true, force: true }).pipe(Effect.ignore)
+              }
+              return yield* fs.rename(temporaryDirectory, gitDirectory).pipe(Effect.exit)
+            }).pipe(Effect.ensuring(fs.remove(lockFile, { force: true }).pipe(Effect.ignore)))
+          }),
+        )
+      })
 
     const initRepository = Effect.fnUntraced(function* (input: {
       worktree: AbsolutePath

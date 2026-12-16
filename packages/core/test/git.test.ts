@@ -146,6 +146,38 @@ describe("Git worktrees", () => {
       expect(yield* fingerprint(linked)).not.toBe(before)
     }),
   )
+
+  it.live("recovers when repo.create encounters a stale partial store directory without HEAD", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const project = path.join(root.path, "project")
+      const storage = AbsolutePath.make(path.join(root.path, "storage"))
+      yield* Effect.promise(async () => {
+        await fs.mkdir(project)
+        await initRepo(project)
+        await Bun.write(path.join(project, "tracked.txt"), "one\n")
+        await $`git add . && git commit -q -m initial`.cwd(project).quiet()
+        await fs.mkdir(path.join(storage, "objects"), { recursive: true })
+        await Bun.write(path.join(storage, "config"), "[core]\n\trepositoryformatversion = 0\n")
+      })
+      const git = yield* Git.Service
+      const source = yield* git.repo.discover(AbsolutePath.make(project))
+      if (!source) throw new Error("Repository not found")
+
+      const [first, second] = yield* Effect.all(
+        [
+          git.repo.create({ worktree: source.worktree, gitDirectory: storage, seed: source }),
+          git.repo.create({ worktree: source.worktree, gitDirectory: storage, seed: source }),
+        ],
+        { concurrency: 2 },
+      )
+      expect(first.gitDirectory).toBe(storage)
+      expect(second.gitDirectory).toBe(storage)
+      expect(yield* Effect.promise(() => Bun.file(path.join(storage, "HEAD")).exists())).toBe(true)
+      const entries = yield* Effect.promise(() => fs.readdir(root.path))
+      expect(entries.filter((name) => name.startsWith("storage."))).toEqual([])
+    }),
+  )
 })
 
 describe("Git trees", () => {

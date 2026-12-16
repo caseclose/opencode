@@ -2,7 +2,7 @@ export * as Snapshot from "./snapshot.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
-import { Clock, Context, Effect, Fiber, Layer, Schema, Scope } from "effect"
+import { Clock, Context, Effect, Exit, Fiber, Layer, Schema, Scope, SynchronizedRef } from "effect"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Environment } from "./environment/index.js"
@@ -98,24 +98,50 @@ const layer = Layer.effect(
         },
       }),
     })
-    // Cache a scope-owned fiber so caller cancellation stops waiting without poisoning shared initialization.
-    const repositoryFiber = yield* Effect.cached(
+    type RepositoryState = {
+      readonly source: Git.Repository
+      readonly worktree: AbsolutePath
+      readonly snapshotRepository: Git.Repository
+    }
+    const repositoryFiber = yield* SynchronizedRef.make<Fiber.Fiber<RepositoryState, Error> | undefined>(undefined)
+
+    const initRepository = Effect.gen(function* () {
+      const source = yield* git.repo.discover(location.project.directory)
+      if (!source) return yield* new Error({ operation: "capture", message: "Project is not a Git repository" })
+      const worktree = AbsolutePath.make(yield* fs.realPath(source.worktree).pipe(Effect.orDie))
+      const gitDirectory = AbsolutePath.make(
+        path.join(global.data, "snapshot", location.project.id, Hash.fast(worktree)),
+      )
+      const snapshotRepository = (yield* fs.existsSafe(path.join(gitDirectory, "HEAD")))
+        ? new Git.Repository({ worktree, gitDirectory, commonDirectory: gitDirectory })
+        : yield* git.repo
+            .create({ worktree, gitDirectory, seed: source })
+            .pipe(Effect.mapError((cause) => failure("capture", cause)))
+      return { source, worktree, snapshotRepository }
+    })
+
+    // Cache a scope-owned fiber so caller cancellation stops waiting without poisoning shared initialization,
+    // and clear the slot on failure so the next operation can retry.
+    const repository = Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const source = yield* git.repo.discover(location.project.directory)
-        if (!source) return yield* new Error({ operation: "capture", message: "Project is not a Git repository" })
-        const worktree = AbsolutePath.make(yield* fs.realPath(source.worktree).pipe(Effect.orDie))
-        const gitDirectory = AbsolutePath.make(
-          path.join(global.data, "snapshot", location.project.id, Hash.fast(worktree)),
+        const fiber = yield* SynchronizedRef.modifyEffect(repositoryFiber, (current) =>
+          Effect.gen(function* () {
+            if (current) return [current, current] as const
+            const created: Fiber.Fiber<RepositoryState, Error> = yield* Effect.yieldNow.pipe(
+              Effect.andThen(initRepository),
+              Effect.onExit((exit) =>
+                Exit.isFailure(exit)
+                  ? SynchronizedRef.update(repositoryFiber, (active) => (active === created ? undefined : active))
+                  : Effect.void,
+              ),
+              Effect.forkIn(lifetime),
+            )
+            return [created, created] as const
+          }),
         )
-        const snapshotRepository = (yield* fs.existsSafe(path.join(gitDirectory, "HEAD")))
-          ? new Git.Repository({ worktree, gitDirectory, commonDirectory: gitDirectory })
-          : yield* git.repo
-              .create({ worktree, gitDirectory, seed: source })
-              .pipe(Effect.mapError((cause) => failure("capture", cause)))
-        return { source, worktree, snapshotRepository }
-      }).pipe(Effect.forkIn(lifetime)),
+        return yield* restore(Fiber.join(fiber))
+      }),
     )
-    const repository = repositoryFiber.pipe(Effect.uninterruptible, Effect.flatMap(Fiber.join))
 
     // The worktree is a real path, so the Location must be one too: a symlinked or junctioned path would fall outside
     // it, and a path in another letter case would become a pathspec that matches nothing.
