@@ -3,9 +3,11 @@ export * as PlanPlugin from "./plan.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Agent } from "@opencode/schema/agent"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import path from "path"
+import { Environment } from "../environment/index.js"
 import { Permission } from "../permission.js"
 
 const plan = Agent.ID.make("plan")
@@ -23,7 +25,9 @@ export const Plugin = define({
   id: "opencode.plan",
   effect: Effect.fn(function* (ctx) {
     const global = yield* Global.Service
+    const environment = Option.getOrUndefined(yield* Effect.serviceOption(Environment.Service))
     const directory = path.join(global.home, ".opencode", "plan")
+    const relative = relativePattern(directory, ctx.location, environment)
     yield* ctx.agent.transform((editor) => {
       editor.update(plan, (item) => {
         item.name = Agent.Name.make("Plan")
@@ -33,6 +37,7 @@ export const Plugin = define({
         item.permissions.push({ action: "question", resource: "*", effect: "allow" })
         item.permissions.push({ action: "edit", resource: "*", effect: "deny" })
         item.permissions.push({ action: "edit", resource: path.join(directory, "*"), effect: "allow" })
+        if (relative) item.permissions.push({ action: "edit", resource: relative, effect: "allow" })
       })
     })
 
@@ -48,3 +53,25 @@ export const Plugin = define({
     })
   }),
 })
+
+function relativePattern(
+  directory: string,
+  location: { readonly directory: string; readonly project: { readonly directory: string } },
+  environment?: Environment.Interface,
+) {
+  if (environment && !environment.local) return
+  const rules = environment?.path ?? path
+  const resolved = rules.resolve(directory)
+  const working = rules.resolve(location.directory)
+  const worktree = rules.resolve(location.project.directory)
+  const internal =
+    FSUtil.contains(working, resolved, rules) ||
+    (worktree !== rules.parse(worktree).root && FSUtil.contains(worktree, resolved, rules))
+  if (!internal) return
+  // Only allow the plan directory by relative pattern when the location sits outside it;
+  // inside the plan directory itself a relative pattern cannot distinguish siblings from `../*`.
+  if (FSUtil.contains(resolved, working, rules)) return
+  const relative = rules.relative(working, resolved)
+  if (!relative) return
+  return rules.join(relative, "*")
+}
