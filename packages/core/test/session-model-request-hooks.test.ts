@@ -1,5 +1,13 @@
 import { describe, expect } from "bun:test"
-import { AssistantMessage, Message, ReasoningPart, SystemPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
+import {
+  AssistantMessage,
+  Message,
+  ReasoningPart,
+  SystemPart,
+  TextPart,
+  ToolDefinition,
+  ToolResultPart,
+} from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
@@ -564,5 +572,48 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
       Effect.provideService(SessionModelTransport.Service, transport),
       Effect.provide(Flag.testLayer([], { overrides: "full_codemode" })),
     ),
+  )
+
+  it.effect("degrades malformed tool-result content rewritten by a session.context hook", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.messages = event.messages.map((message) =>
+            message.role === "tool"
+              ? {
+                  ...message,
+                  content: message.content.map((part) =>
+                    part.type === "tool-result"
+                      ? // SAFETY: reproduces #50775 where a session.context hook writes non-array content value.
+                        ({ ...part, result: { type: "content", value: undefined } } as unknown as typeof part)
+                      : part,
+                  ),
+                }
+              : message,
+          )
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const toolReply = Message.tool(
+        ToolResultPart.make({
+          id: "call_1",
+          name: "read",
+          result: { type: "text", value: "ok" },
+        }),
+      )
+
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: [Message.user("read"), toolReply],
+      })
+      expect(prepared.request.messages[1]?.content[0]).toMatchObject({
+        type: "tool-result",
+        result: { type: "content", value: [] },
+      })
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 })

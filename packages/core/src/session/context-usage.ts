@@ -132,9 +132,16 @@ const partChars = (p: ContentPart): number => {
   if (p.type === "compaction") return p.text?.length ?? 0
   if (p.type === "tool-call") return p.name.length + safeJson(p.input).length
   if (p.type !== "tool-result") return 0
-  if (p.result.type === "content")
-    return p.result.value.reduce((s, c) => s + (c.type === "text" ? c.text.length : 0), 0)
-  return typeof p.result.value === "string" ? p.result.value.length : safeJson(p.result.value).length
+  const result: unknown = p.result
+  if (!isRecord(result)) return typeof result === "string" ? result.length : safeJson(result).length
+  if (result.type === "content") {
+    if (!Array.isArray(result.value)) return typeof result.value === "string" ? result.value.length : 0
+    return result.value.reduce<number>(
+      (s, c) => s + (isRecord(c) && c.type === "text" && typeof c.text === "string" ? c.text.length : 0),
+      0,
+    )
+  }
+  return typeof result.value === "string" ? result.value.length : safeJson(result.value).length
 }
 const msgRef = (messageID: SessionMessage.ID, o?: { index?: number; name?: string; source?: string }): SCU.ItemRef => ({
   kind: "message",
@@ -542,37 +549,49 @@ function projectMessages(
             const cls = classifyToolCall(p.name, tools.get(p.id)?.state.input, metaOf(p.id))
             const ref: SCU.ItemRef = { kind: "part", messageID: m.id, partID: p.id, toolName: p.name }
             let textChars = 0
-            if (p.result.type === "content") {
-              p.result.value.forEach((c, ci) => {
-                if (c.type === "text") {
-                  textChars += c.text.length
-                  return
-                }
-                const blob = isToolFileRef(c) ? toolBlobs.get(SessionStored.refHash(c.uri)) : undefined
-                const comma = !blob && c.uri.startsWith("data:") ? c.uri.indexOf(",") : -1
-                const b64Len = blob
-                  ? blob.bytes > 0
-                    ? Math.ceil((blob.bytes * 4) / 3)
-                    : c.uri.length
-                  : comma >= 0
-                    ? c.uri.length - comma - 1
-                    : c.uri.length
-                const bytes = blob ? blob.bytes : comma >= 0 ? Math.round(b64Len * 0.75) : 0
-                const mime = blob?.mime || c.mime
-                const tok = SessionCompaction.estimateMedia(mime, b64Len)
-                if (tok <= 0) return
-                const dim = blob?.width && blob?.height ? { width: blob.width, height: blob.height, mime } : undefined
-                put(
-                  "media",
-                  c.name || mime,
-                  0,
-                  tok,
-                  { ...ref, index: ci, ...(c.name ? { name: c.name } : {}) },
-                  { meta: mime, media: { bytes, ...(dim ? { dim } : {}) } },
-                )
-              })
+            const rawResult: unknown = p.result
+            if (isRecord(rawResult) && rawResult.type === "content") {
+              if (Array.isArray(rawResult.value))
+                rawResult.value.forEach((c, ci) => {
+                  if (!isRecord(c)) return
+                  if (c.type === "text" && typeof c.text === "string") {
+                    textChars += c.text.length
+                    return
+                  }
+                  if (c.type !== "file" || typeof c.uri !== "string" || typeof c.mime !== "string") return
+                  const fileItem = {
+                    type: "file" as const,
+                    uri: c.uri,
+                    mime: c.mime,
+                    ...(typeof c.name === "string" ? { name: c.name } : {}),
+                  }
+                  const blob = isToolFileRef(fileItem) ? toolBlobs.get(SessionStored.refHash(fileItem.uri)) : undefined
+                  const comma = !blob && fileItem.uri.startsWith("data:") ? fileItem.uri.indexOf(",") : -1
+                  const b64Len = blob
+                    ? blob.bytes > 0
+                      ? Math.ceil((blob.bytes * 4) / 3)
+                      : fileItem.uri.length
+                    : comma >= 0
+                      ? fileItem.uri.length - comma - 1
+                      : fileItem.uri.length
+                  const bytes = blob ? blob.bytes : comma >= 0 ? Math.round(b64Len * 0.75) : 0
+                  const mime = blob?.mime || fileItem.mime
+                  const tok = SessionCompaction.estimateMedia(mime, b64Len)
+                  if (tok <= 0) return
+                  const dim =
+                    blob?.width && blob?.height ? { width: blob.width, height: blob.height, mime } : undefined
+                  put(
+                    "media",
+                    fileItem.name || mime,
+                    0,
+                    tok,
+                    { ...ref, index: ci, ...(fileItem.name ? { name: fileItem.name } : {}) },
+                    { meta: mime, media: { bytes, ...(dim ? { dim } : {}) } },
+                  )
+                })
+              else if (typeof rawResult.value === "string") textChars = rawResult.value.length
             } else {
-              const v = p.result.value
+              const v = isRecord(rawResult) ? rawResult.value : rawResult
               textChars = typeof v === "string" ? v.length : safeJson(v).length
             }
             if (textChars > 0)

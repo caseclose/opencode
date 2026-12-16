@@ -452,4 +452,41 @@ describe("SessionModelRequest.boundMedia", () => {
       },
     })
   })
+
+  test("degrades malformed tool-result values without throwing", () => {
+    const malformed = (result: unknown): ToolMessage =>
+      // SAFETY: intentional malformed runtime payload from plugin hook or corrupted transcript.
+      ({
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            id: "call_bad",
+            name: "read",
+            result,
+          },
+        ],
+      }) as unknown as ToolMessage
+    const input = [
+      malformed({ type: "content", value: undefined }),
+      malformed(undefined),
+      malformed({ type: "content", value: [null, { type: "text", text: "kept" }, { type: "file" }] }),
+    ]
+
+    const sanitized = unsupportedParts(input, capabilities(["text"]))
+    expect(sanitized[0]?.content[0]).toMatchObject({
+      type: "tool-result",
+      result: { type: "content", value: [] },
+    })
+    expect(sanitized[1]?.content[0]).toMatchObject({
+      type: "tool-result",
+      result: { type: "text", value: "" },
+    })
+    expect(sanitized[2]?.content[0]).toMatchObject({
+      type: "tool-result",
+      result: { type: "content", value: [{ type: "text", text: "kept" }] },
+    })
+    expect(() => boundMedia(input)).not.toThrow()
+    expect(() => boundMedia(sanitized)).not.toThrow()
+  })
 })

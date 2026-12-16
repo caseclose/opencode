@@ -162,4 +162,41 @@ describe("tool history normalization", () => {
 
     expect(normalizeToolHistory(input)).toBe(input)
   })
+
+  test("degrades malformed tool-result payloads instead of throwing", () => {
+    const call = Message.assistant(toolCall("bad"))
+    // SAFETY: intentional malformed tool-result payloads from plugin hook or corrupted history.
+    const bad = {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          id: "bad",
+          name: "read",
+          result: { type: "content", value: undefined },
+        },
+      ],
+    } as unknown as ToolMessage
+    // SAFETY: intentional missing tool-result payload.
+    const missing = {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          id: "bad",
+          name: "read",
+          result: undefined,
+        },
+      ],
+    } as unknown as ToolMessage
+
+    expect(normalizeToolHistory([call, bad])[1]?.content[0]).toMatchObject({
+      type: "tool-result",
+      result: { type: "text", value: "(no tool output)" },
+    })
+    expect(normalizeToolHistory([call, missing])[1]?.content[0]).toMatchObject({
+      type: "tool-result",
+      result: { type: "text", value: "(no tool output)" },
+    })
+  })
 })

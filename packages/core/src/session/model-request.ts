@@ -31,6 +31,7 @@ import type { Content } from "@opencode/schema/tool"
 import { Cause, Context, Effect, Layer, Option, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { isRecord } from "@opencode/util/record"
 import { App } from "../app.js"
 import { Flag } from "../flag.js"
 import { Instructions } from "../instructions/index.js"
@@ -235,6 +236,28 @@ const mapChanged = <T>(items: ReadonlyArray<T>, map: (item: T) => T): ReadonlyAr
 }
 
 /** Replaces media with text or a repaired MIME type; messages without changes are returned unchanged. */
+const isToolContentItem = (item: unknown): item is Content => {
+  if (!isRecord(item)) return false
+  if (item.type === "text") return typeof item.text === "string"
+  if (item.type === "file") return typeof item.uri === "string" && typeof item.mime === "string"
+  return false
+}
+
+const sanitizeToolResult = (part: ToolResultPart): ToolResultPart => {
+  const raw: unknown = part.result
+  if (!isRecord(raw)) {
+    if (typeof raw === "string") return { ...part, result: { type: "text", value: raw } }
+    if (raw === undefined) return { ...part, result: { type: "text", value: "" } }
+    return { ...part, result: { type: "json", value: raw } }
+  }
+  if (raw.type === "text" || raw.type === "json" || raw.type === "error") return part
+  if (raw.type !== "content") return { ...part, result: { type: "json", value: raw } }
+  if (typeof raw.value === "string") return { ...part, result: { type: "text", value: raw.value } }
+  if (!Array.isArray(raw.value)) return { ...part, result: { type: "content", value: [] } }
+  if (raw.value.every(isToolContentItem)) return part
+  return { ...part, result: { type: "content", value: raw.value.filter(isToolContentItem) } }
+}
+
 const replaceMedia = (
   messages: LLMRequest["messages"],
   replace: (media: {
@@ -274,8 +297,9 @@ const replaceMedia = (
     return { ...part, media: Media.from({ ...source, mediaType: update.mime }, part.media) }
   }
   const toolResult = (part: ToolResultPart) => {
-    if (part.result.type !== "content") return part
-    const result = part.result
+    const sanitized = sanitizeToolResult(part)
+    if (sanitized.result.type !== "content") return sanitized
+    const result = sanitized.result
     const value = mapChanged(result.value, (item): Content => {
       if (item.type !== "file") return item
       const base64 = /^data:[^,]*;base64,/i.test(item.uri) ? item.uri.slice(item.uri.indexOf(",") + 1) : undefined
@@ -291,7 +315,7 @@ const replaceMedia = (
       if (base64 === undefined) return { ...item, mime: update.mime }
       return { ...item, mime: update.mime, uri: `data:${update.mime};base64,${base64}` }
     })
-    return value === result.value ? part : { ...part, result: { ...result, value } }
+    return value === result.value ? sanitized : { ...sanitized, result: { ...result, value } }
   }
   return mapChanged(messages, (message) => {
     switch (message.role) {
@@ -339,9 +363,12 @@ const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, si
         visit(part.media.mediaType, mediaBytes(part.media))
         continue
       }
-      if (part.type !== "tool-result" || part.result.type !== "content") continue
-      for (const item of part.result.value) {
-        if (item.type === "file") visit(item.mime, item.uri.startsWith("data:") ? item.uri.length : 0)
+      if (part.type !== "tool-result") continue
+      const result: unknown = part.result
+      if (!isRecord(result) || result.type !== "content" || !Array.isArray(result.value)) continue
+      for (const item of result.value) {
+        if (isToolContentItem(item) && item.type === "file")
+          visit(item.mime, item.uri.startsWith("data:") ? item.uri.length : 0)
       }
     }
   }

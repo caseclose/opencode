@@ -13,6 +13,7 @@ import {
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
 import type { SessionError } from "@opencode/schema/session-error"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { isRecord } from "@opencode/util/record"
 import {
   Cause,
   Clock,
@@ -1263,12 +1264,26 @@ const flattenMessage = (message: Message, level: number) => {
         return [`[Assistant tool call]: ${part.name}(${level >= OUTPUTS_REMOVED ? clip(input) : input})`]
       }
       if (part.type !== "tool-result") return []
-      const result = part.result
-      const label = result.type === "error" ? "Tool error" : "Tool result"
+      const result: unknown = part.result
+      const label = isRecord(result) && result.type === "error" ? "Tool error" : "Tool result"
       if (level >= OUTPUTS_REMOVED) return [`[${label} omitted]`]
-      const output =
-        result.type === "content"
-          ? SessionRecentText.serializeToolContent(result.value)
+      const output = !isRecord(result)
+        ? typeof result === "string"
+          ? result
+          : (JSON.stringify(result) ?? "")
+        : result.type === "content"
+          ? Array.isArray(result.value)
+            ? SessionRecentText.serializeToolContent(
+                result.value.filter(
+                  (item): item is Parameters<typeof SessionRecentText.serializeToolContent>[0][number] =>
+                    isRecord(item) &&
+                    ((item.type === "text" && typeof item.text === "string") ||
+                      (item.type === "file" && typeof item.uri === "string" && typeof item.mime === "string")),
+                ),
+              )
+            : typeof result.value === "string"
+              ? result.value
+              : ""
           : typeof result.value === "string"
             ? result.value
             : (JSON.stringify(result.value) ?? "")
@@ -1443,14 +1458,24 @@ export const estimatePart = (part: ContentPart): number => {
   if (part.type === "media") return estimateMedia(part.media.mediaType, SessionModelRequest.mediaBytes(part.media))
   if (part.type === "tool-call") return Token.estimate(part.name + (JSON.stringify(part.input) ?? ""))
 
-  if (part.result.type === "content")
-    return part.result.value.reduce(
+  const result: unknown = part.result
+  if (!isRecord(result)) return Token.estimate(typeof result === "string" ? result : (JSON.stringify(result) ?? ""))
+  if (result.type === "content") {
+    if (!Array.isArray(result.value)) return Token.estimate(typeof result.value === "string" ? result.value : "")
+    return result.value.reduce<number>(
       (sum, content) =>
-        sum +
-        (content.type === "text" ? Token.estimate(content.text) : estimateMedia(content.mime, content.uri.length)),
+        !isRecord(content)
+          ? sum
+          : sum +
+            (content.type === "text" && typeof content.text === "string"
+              ? Token.estimate(content.text)
+              : content.type === "file" && typeof content.mime === "string" && typeof content.uri === "string"
+                ? estimateMedia(content.mime, content.uri.length)
+                : 0),
       0,
     )
-  const value = part.result.value
+  }
+  const value = result.value
   return Token.estimate(typeof value === "string" ? value : (JSON.stringify(value) ?? ""))
 }
 

@@ -1,7 +1,16 @@
+import type { Tool } from "@opencode/schema/tool"
 import { type Message, ToolMessage, ToolResultPart, type ToolCallPart } from "./schema/messages.js"
+import { isRecord } from "./utils/record.js"
 
 const EMPTY_TOOL_OUTPUT = "(no tool output)"
 const MISSING_TOOL_RESULT = "Tool result missing"
+
+const isToolContentItem = (item: unknown): item is Tool.Content => {
+  if (!isRecord(item)) return false
+  if (item.type === "text") return typeof item.text === "string"
+  if (item.type === "file") return typeof item.uri === "string" && typeof item.mime === "string"
+  return false
+}
 
 export function normalizeToolHistory(messages: ReadonlyArray<Message>) {
   const normalized: Message[] = []
@@ -79,15 +88,29 @@ function normalizeToolResult(part: ToolResultPart, call: ToolCallPart | undefine
     call === undefined || (part.name === call.name && part.namespace === call.namespace)
       ? part
       : { ...part, name: call.name, namespace: call.namespace }
+  const raw: unknown = named.result
+  if (!isRecord(raw)) {
+    return {
+      ...named,
+      result: {
+        type: "text",
+        value: typeof raw === "string" && raw !== "" ? raw : EMPTY_TOOL_OUTPUT,
+      },
+    }
+  }
   if (named.result.type === "text" && named.result.value === "")
     return { ...named, result: { type: "text", value: EMPTY_TOOL_OUTPUT } }
   if (named.result.type === "error" && named.result.value === "")
     return { ...named, result: { type: "error", value: EMPTY_TOOL_OUTPUT } }
   if (named.result.type === "json" && named.result.value === undefined)
     return { ...named, result: { type: "text", value: EMPTY_TOOL_OUTPUT } }
-  if (named.result.type !== "content") return named
-  const value = named.result.value.filter((item) => item.type !== "text" || item.text !== "")
+  if (named.result.type === "text" || named.result.type === "error" || named.result.type === "json") return named
+  if (named.result.type !== "content") return { ...named, result: { type: "json", value: raw } }
+  if (typeof raw.value === "string")
+    return { ...named, result: { type: "text", value: raw.value === "" ? EMPTY_TOOL_OUTPUT : raw.value } }
+  if (!Array.isArray(raw.value)) return { ...named, result: { type: "text", value: EMPTY_TOOL_OUTPUT } }
+  const value = raw.value.filter((item): item is Tool.Content => isToolContentItem(item) && (item.type !== "text" || item.text !== ""))
   if (value.length === 0) return { ...named, result: { type: "text", value: EMPTY_TOOL_OUTPUT } }
-  if (value.length === named.result.value.length) return named
+  if (value.length === raw.value.length) return named
   return { ...named, result: { type: "content", value } }
 }
