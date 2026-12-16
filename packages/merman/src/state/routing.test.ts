@@ -690,4 +690,48 @@ describe("reconverging vertical elbows", () => {
     expect(entering.label!.y).toBeLessThan(enteringHorizontalY)
     expect(leaving.label!.y).toBeLessThan(leavingHorizontalY)
   })
+
+  test("terminates side-parallel routes cleanly when start and end share a row and keeps same-row cross-parent edges horizontal", () => {
+    const crossParent: StateVisibleDiagram = {
+      direction: "TB",
+      states: [
+        { id: "B", label: "B", kind: "state", parentId: "E" },
+        { id: "C", label: "C", kind: "state", parentId: "D" },
+      ],
+      transitions: [{ from: "B", to: "C", label: "" }],
+      composites: [
+        { id: "D", label: "D" },
+        { id: "E", label: "E", parentId: "D" },
+      ],
+      notes: [],
+    }
+    const crossPlacements = new Map([
+      ["B", bounds("B", 6, 8)],
+      ["C", bounds("C", 24, 8)],
+    ])
+    const crossPlans = createStateTransitionRenderPlans(crossParent, crossPlacements, 18)
+    expect(crossPlans[0]?.route.kind).toBe("horizontal-forward")
+
+    // Also exercise side-parallel directly with startY === endY via top approach at the source row.
+    const sameRowSide: StateVisibleDiagram = {
+      direction: "TB",
+      states: [
+        { id: "From", label: "From", kind: "state" },
+        { id: "Target", label: "Target", kind: "state" },
+      ],
+      transitions: [
+        { from: "From", to: "Target", label: "" },
+        { from: "From", to: "Target", label: "second" },
+      ],
+      composites: [],
+      notes: [],
+    }
+    const sameRowPlacements = new Map([
+      ["From", bounds("From", 6, 8)],
+      ["Target", bounds("Target", 6, 11)],
+    ])
+    const sameRowPlans = createStateTransitionRenderPlans(sameRowSide, sameRowPlacements, 20)
+    const side = sameRowPlans.find((plan) => plan.route.kind === "side-parallel")!
+    expect(side.cells.length).toBeGreaterThan(0)
+  })
 })

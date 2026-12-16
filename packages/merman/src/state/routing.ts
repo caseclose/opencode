@@ -484,18 +484,6 @@ export function createStateTransitionRoutePlans(
       return [sideParallel()]
     }
     if (diagram.direction !== "LR" && diagram.direction !== "RL") {
-      const fromParent = statesById.get(transition.from)?.parentId
-      const toParent = statesById.get(transition.to)?.parentId
-      if (fromParent && toParent && fromParent !== toParent) {
-        return [sideParallel()]
-      }
-      if (verticalCorridorCrossesUnrelatedState(diagram, transition, from, to, bounds)) {
-        return [sideParallel()]
-      }
-      const verticalFeedback = diagram.direction === "BT" ? from.centerY < to.centerY : from.centerY > to.centerY
-      if (verticalFeedback) {
-        return [sideParallel()]
-      }
       if (from.centerY === to.centerY) {
         if (hasReverseTransition(diagram, transition) && from.centerX > to.centerX) {
           const railY = allocateBottomRail()
@@ -509,6 +497,18 @@ export function createStateTransitionRoutePlans(
           ]
         }
         return [{ ...base, kind: "horizontal-forward", leftToRight: from.centerX <= to.centerX }]
+      }
+      const fromParent = statesById.get(transition.from)?.parentId
+      const toParent = statesById.get(transition.to)?.parentId
+      if (fromParent && toParent && fromParent !== toParent) {
+        return [sideParallel()]
+      }
+      if (verticalCorridorCrossesUnrelatedState(diagram, transition, from, to, bounds)) {
+        return [sideParallel()]
+      }
+      const verticalFeedback = diagram.direction === "BT" ? from.centerY < to.centerY : from.centerY > to.centerY
+      if (verticalFeedback) {
+        return [sideParallel()]
       }
       if (!hasVerticalCorridor(from, to)) {
         return [sideParallel()]
@@ -784,12 +784,15 @@ function addSideParallelTransition(builder: StateTransitionRenderBuilder): void 
   const startX = from.left + from.width
   const startY = from.centerY
   const endY = targetApproach === "top" ? to.top - 2 : targetApproach === "bottom" ? to.top + to.height + 1 : to.centerY
-  const verticalStep: 1 | -1 = startY <= endY ? 1 : -1
   addRightDeparture(builder, from)
   addHorizontalLine(builder, startX, railX - 1, startY, 1)
-  addCell(builder, { x: railX, y: startY, char: verticalStep === 1 ? "╮" : "╯" })
-  for (let y = startY + verticalStep; y !== endY; y += verticalStep) addCell(builder, { x: railX, y, char: "│" })
-  addCell(builder, { x: railX, y: endY, char: verticalStep === 1 ? "╯" : "╮" })
+  if (startY === endY) addCell(builder, { x: railX, y: startY, char: "│" })
+  if (startY !== endY) {
+    const verticalStep: 1 | -1 = startY < endY ? 1 : -1
+    addCell(builder, { x: railX, y: startY, char: verticalStep === 1 ? "╮" : "╯" })
+    for (let y = startY + verticalStep; y !== endY; y += verticalStep) addCell(builder, { x: railX, y, char: "│" })
+    addCell(builder, { x: railX, y: endY, char: verticalStep === 1 ? "╯" : "╮" })
+  }
   if (targetApproach) {
     const targetX = innerConnectorX(to, from.centerX)
     for (let x = railX - 1; x > targetX; x--) addCell(builder, { x, y: endY, char: "─" })

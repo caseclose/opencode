@@ -1383,4 +1383,35 @@ stateDiagram-v2
       }
     }
   })
+
+  test("renders nested composite transitions without infinite allocation on same-row routes", () => {
+    const nested = `stateDiagram-v2
+direction TB
+A --> B
+A --> C
+state D {
+  state E {
+    B --> F
+  }
+  B --> C
+}`
+    const nestedGrid = drawStateDiagramGrid(parseMermaidStateDiagram(nested), { layoutMaxWidth: 120 })
+    const nestedOutput = nestedGrid.toString({ trimTop: true, trimBottom: true })
+    for (const label of ["A", "B", "C", "D", "E", "F"]) expect(nestedOutput).toContain(label)
+
+    const submitted = `stateDiagram-v2
+    [*] --> Pending
+    Connected --> [*] : done
+    state Connected {
+        [*] --> Fetching
+        Fetching --> Saving
+        Fetching --> Uploading
+    }
+    Failed --> Pending
+    Pending --> Connected : submit`
+    const submittedGrid = drawStateDiagramGrid(parseMermaidStateDiagram(submitted), { layoutMaxWidth: 120 })
+    const submittedOutput = submittedGrid.toString({ trimTop: true, trimBottom: true })
+    for (const label of ["Pending", "Connected", "Fetching", "Saving", "Uploading", "Failed", "submit", "done"])
+      expect(submittedOutput).toContain(label)
+  })
 })
